@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from . import drift, leangen, registry
-from .corpus import default_corpus_dir
+from .corpus import CorpusError, default_corpus_dir
 from .ingest.manifest import load_manifest
 from .verify import verify
 
@@ -29,7 +29,8 @@ def cmd_verify(a) -> int:
         state = "OK" if rep.ok else f"FAILED ({len(rep.errors)} errors)"
         print(
             f"{state}: {rep.docs} documents, {rep.provisions} provisions "
-            f"({rep.hashed} re-hashed, {rep.withheld} with text withheld under their licence)"
+            f"({rep.hashed} re-hashed, {rep.containers} containers hashed from their children, "
+            f"{rep.withheld} with text withheld under their licence)"
         )
     return 0 if rep.ok else 1
 
@@ -63,20 +64,56 @@ def cmd_show(a) -> int:
     hash_ok, cited = out["sha256_verified"], out["cited_by"]
     if a.json:
         print(json.dumps(out, indent=2, ensure_ascii=False))
-        return 0
+        return 0 if hash_ok is not False else 1
     print(f"{out['id']}  [{out['kind']}]  {out['heading'] or ''}")
     print(f"  doc {out['doc']}, as of {out['as_of']}, licence {out['licence']}")
     check = {True: "verified", False: "MISMATCH", None: "text withheld"}[hash_ok]
+    if out["container"] and hash_ok:
+        check = "verified, derived from its children"
     print(f"  sha256 {out['sha256']} ({check})")
     print(f"  source {out['source_url']}")
     print(f"  lean   {out['lean']}")
     print()
-    print(out["text"] if out["store_text"] else "(text not redistributed under its licence)")
+    if out["container"]:
+        print("(container: no text of its own; its text is in its children)")
+        for c in out["children"]:
+            print(f"  child {c}")
+    else:
+        print(out["text"] if out["store_text"] else "(text not redistributed under its licence)")
     for m in out["exception_markers"]:
+        if m["span"] is None and out["container"]:
+            print(f"  marker {m['marker_id']} [{m['kind']}]: covers the whole container")
+            continue
         print(f"  marker {m['marker_id']} [{m['kind']}]: {m['text'] if out['store_text'] else ''}")
     for c in cited:
         print(f"  cited by {c['what']} {c['name']} in {c['module']}")
     return 0 if hash_ok is not False else 1
+
+
+def parse_filters(value: str) -> list[tuple[str, str]]:
+    filters = []
+    for item in value.split(","):
+        key, _, pattern = item.partition("=")
+        if key not in {"doc", "id", "path"} or not pattern:
+            raise argparse.ArgumentTypeError("expected doc, id or path followed by =GLOB")
+        filters.append((key, pattern))
+    return filters
+
+
+def cmd_export(a) -> int:
+    from .corpus import export_lines
+
+    if not a.corpus.is_dir():
+        raise FileNotFoundError(a.corpus)
+    lines = export_lines(a.corpus, a.filter)
+    if not lines and a.filter:
+        spec = ",".join(f"{key}={pattern}" for key, pattern in a.filter)
+        print(f"no provisions matched --filter {spec}", file=sys.stderr)
+    if a.output:
+        a.output.write_bytes(b"".join(lines))
+    else:
+        sys.stdout.buffer.writelines(lines)
+    return 0
 
 
 def cmd_fetch(a) -> int:
@@ -102,16 +139,8 @@ def cmd_fetch(a) -> int:
     finally:
         fetcher.close()
     for r in results:
-        line = f"{r.status:14} {r.source} {r.doc}"
-        if r.status == "drift":
-            line += f": {len(r.changed)} changed, {len(r.added)} added, {len(r.removed)} removed"
-        elif r.reason:
-            line += f": {r.reason}"
-        print(line)
-        for c in r.changed[:20]:
-            print(f"    changed {c['id']}")
-            for ln in c.get("diff", [])[:12]:
-                print(f"      {ln}")
+        for ln in drift.result_lines(r, a.json):
+            print(ln)
     if a.json:
         Path(a.json).write_text(
             json.dumps([r.as_dict() for r in results], indent=2, ensure_ascii=False) + "\n",
@@ -163,7 +192,12 @@ def cmd_registry(a) -> int:
 
 
 def cmd_observations(a) -> int:
-    text = registry.render_observations(_root(a.corpus), a.prefix or "")
+    root = _root(a.corpus)
+    prefix = a.prefix or ""
+    if a.format == "markdown":
+        text = registry.render_observations_markdown(root, prefix, corpus=a.corpus)
+    else:
+        text = registry.render_observations(root, prefix)
     print(text or "no observations")
     return 0
 
@@ -217,6 +251,18 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_list)
 
+    s = sub.add_parser("export", help="export stored provisions in id order")
+    s.add_argument("--jsonl", action="store_true", required=True)
+    s.add_argument(
+        "--filter",
+        type=parse_filters,
+        default=[],
+        metavar="KEY=GLOB,...",
+        help="match doc, id or slash-separated path (all filters must match)",
+    )
+    s.add_argument("-o", "--output", type=Path)
+    s.set_defaults(func=cmd_export)
+
     s = sub.add_parser("show", help="show one provision")
     s.add_argument("provision_id")
     s.add_argument("--json", action="store_true")
@@ -242,6 +288,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("observations", help="print recorded observations")
     s.add_argument("prefix", nargs="?", help="only modules starting with this")
+    s.add_argument(
+        "--format",
+        choices=["text", "markdown"],
+        default="text",
+        help="output format (default: text)",
+    )
     s.set_defaults(func=cmd_observations)
 
     s = sub.add_parser(
@@ -261,12 +313,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     a = build_parser().parse_args(argv)
     if a.corpus is None:
-        a.corpus = (
-            Path("corpus") if Path("corpus/MANIFEST.json").is_file() else default_corpus_dir()
-        )
+        a.corpus = default_corpus_dir(local_dir=Path("corpus"))
     try:
         return a.func(a)
-    except FileNotFoundError as e:
+    except (FileNotFoundError, CorpusError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
 

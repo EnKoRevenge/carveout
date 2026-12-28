@@ -76,6 +76,12 @@ First public version.
 
 ### Changed
 
+- Re-vendored lexcore after lexcore#118: container provisions are pinned to their child-derived
+  hash, and container markers have a null span (#104). Container rows (such as FPO article 12)
+  are marked `container: true` and no longer carry `sha256("")`; marker ids are unchanged. The
+  snapshot is lexcore `6a3ab92`, which also moves the Lean toolchain to v4.37.1 and adds eCFR
+  Rule 105 and Regulation SHO Rules 200, 203 and 204. Pack digests and decision ids of packs that
+  cite a container change; verdicts are unchanged.
 - Unknown fact names now suggest a close declared name when unambiguous. Invalid inputs
   still fail validation. Boolean and integer errors state the required type (#2).
 - **Decisions:** `us-sec-offerings` 0.3.0 cites the verbatim US Code (15 U.S.C. 77e, 77q(b), via

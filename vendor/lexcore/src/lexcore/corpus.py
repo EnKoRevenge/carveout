@@ -14,7 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .hashing import text_sha256
+from .hashing import child_ids, container_sha256, text_sha256
 
 MarkerKind = Literal[
     "unless",
@@ -46,6 +46,7 @@ class ExceptionMarker(BaseModel):
 
     marker_id: str
     kind: MarkerKind
+    # None on a container's marker: it covers the whole container (SEMANTICS.md).
     span: tuple[int, int] | None = None
     text: str = ""
     refs: list[str] = Field(default_factory=list)
@@ -70,10 +71,14 @@ class Provision(BaseModel):
     store_text: bool = True
     exception_markers: list[ExceptionMarker] = Field(default_factory=list)
     refs: list[str] = Field(default_factory=list)
+    # True for a row with no text of its own whose text is in its children; its sha256 is then
+    # derived from its children's ids and hashes (SEMANTICS.md, "Container provisions").
+    container: bool = False
 
     def computed_sha256(self) -> str | None:
-        """Hash recomputed from the stored text, or None when the text is not redistributed."""
-        if not self.store_text:
+        """Hash recomputed from the stored text, or None when the text is not redistributed or
+        the row is a container (its hash comes from its children: ``Corpus.computed_sha256``)."""
+        if not self.store_text or self.container:
             return None
         return text_sha256(self.text)
 
@@ -87,15 +92,19 @@ class Provision(BaseModel):
         return [f"{self.id}#{m.marker_id}" for m in self.exception_markers]
 
 
-def default_corpus_dir() -> Path:
-    """The corpus shipped with this package: ``$LEXCORE_CORPUS`` if set, else ``<repo>/corpus``
-    for a source checkout (or a vendored copy that keeps the repository layout), or the copy
-    bundled in an installed wheel."""
+def default_corpus_dir(*, local_dir: Path | None = None) -> Path:
+    """Resolve the environment override, an optional local corpus, or the package corpus.
+
+    The local directory is used only if it contains a manifest. With no local directory,
+    the fallback is the installed wheel's bundled corpus or the source checkout's corpus.
+    """
     import os
 
     env = os.environ.get("LEXCORE_CORPUS")
     if env:
         return Path(env)
+    if local_dir is not None and (local_dir / "MANIFEST.json").is_file():
+        return local_dir
     bundled = Path(__file__).resolve().parent / "_corpus"  # installed wheel
     if bundled.is_dir():
         return bundled
@@ -110,6 +119,17 @@ def split_marker_ref(ref: str) -> tuple[str, str]:
             f"marker reference {ref!r} is not of the form '<provision-id>#<marker-id>'"
         )
     return pid, mid
+
+
+def parse_line(line: bytes, path: str | Path, lineno: int) -> dict:
+    """One corpus line as a JSON object, or a ``CorpusError`` naming the file and the line."""
+    try:
+        row = json.loads(line.decode("utf-8"))
+    except ValueError as e:  # JSONDecodeError or UnicodeDecodeError (a truncated character)
+        raise CorpusError(f"{path}:{lineno}: invalid JSON ({e})") from e
+    if not isinstance(row, dict):
+        raise CorpusError(f"{path}:{lineno}: invalid JSON (not an object)")
+    return row
 
 
 def read_jsonl(path: str | Path) -> list[Provision]:
@@ -131,7 +151,10 @@ def write_jsonl(path: str | Path, provisions: Iterable[Provision]) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
     with p.open("w", encoding="utf-8") as fh:
         for prov in provisions:
-            fh.write(json.dumps(prov.model_dump(mode="json"), ensure_ascii=False) + "\n")
+            row = prov.model_dump(mode="json")
+            if not row.get("container"):
+                row.pop("container", None)  # written only on container rows
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
 class Corpus:
@@ -144,6 +167,7 @@ class Corpus:
         self.errors: list[str] = []
         self.duplicates: list[str] = []
         self._origin: dict[str, str] = {}  # provision id -> doc key
+        self._children: dict[str, dict[str, list[str]]] = {}  # doc key -> child index
 
     @classmethod
     def from_provisions(cls, provisions: Iterable[Provision], doc: str = "<memory>") -> Corpus:
@@ -172,6 +196,7 @@ class Corpus:
         return c
 
     def _add(self, doc: str, provisions: Iterable[Provision]) -> None:
+        self._children.pop(doc, None)
         for p in provisions:
             if p.id in self.provisions:
                 self.duplicates.append(p.id)
@@ -191,3 +216,47 @@ class Corpus:
 
     def doc_of(self, provision_id: str) -> str | None:
         return self._origin.get(provision_id)
+
+    def children(self, provision_id: str) -> list[str]:
+        """Ids of a provision's direct children (same document), in document order."""
+        doc = self._origin.get(provision_id)
+        if doc is None:
+            return []
+        if doc not in self._children:
+            rows = [
+                (p.id, p.path) for pid, p in self.provisions.items() if self._origin[pid] == doc
+            ]
+            self._children[doc] = child_ids(rows)
+        return self._children[doc].get(provision_id, [])
+
+    def computed_sha256(self, provision_id: str) -> str | None:
+        """The hash a provision should carry, recomputed: from its text, or for a container from
+        its children (nested containers resolved bottom-up). None if unknown or text withheld."""
+        p = self.provisions.get(provision_id)
+        if p is None:
+            return None
+        if not p.container:
+            return p.computed_sha256()
+        return container_sha256(
+            (c, self.computed_sha256(c) or self.provisions[c].sha256)
+            for c in self.children(provision_id)
+        )
+
+
+def export_lines(root: Path, filters: list[tuple[str, str]]) -> list[bytes]:
+    """Keep the original JSON, including any omitted fields."""
+    from fnmatch import fnmatchcase
+
+    rows = []
+    for file in root.rglob("*.jsonl"):
+        with file.open("rb") as stream:
+            for lineno, line in enumerate(stream, 1):
+                if not line.strip():
+                    continue
+                record = parse_line(line, file, lineno)
+                if all(
+                    fnmatchcase("/".join(record["path"]) if key == "path" else record[key], pattern)
+                    for key, pattern in filters
+                ):
+                    rows.append((record["id"], line.rstrip(b"\r\n") + b"\n"))
+    return [line for _, line in sorted(rows)]

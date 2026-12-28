@@ -71,6 +71,9 @@ def test_fixture_corpus_is_flagged_and_consistent():
             assert p.licence == "fixture-paraphrase"
             assert p.sha256 == p.computed_sha256()
             for m in p.exception_markers:
+                if m.span is None:  # a container's marker covers it whole (lexcore#118)
+                    assert p.container and m.text == ""
+                    continue
                 assert p.text[m.span[0] : m.span[1]] == m.text
 
 

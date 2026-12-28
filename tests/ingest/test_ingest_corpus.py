@@ -8,7 +8,12 @@ import pytest
 lxml = pytest.importorskip("lxml")  # the source parsers need the ingest extra
 
 from carveout.ingest import read_corpus, sha256_text, write_corpus  # noqa: E402
-from carveout.ingest.core import DOC_FIELDS, FIELD_ORDER, PROVISION_KINDS  # noqa: E402
+from carveout.ingest.core import (  # noqa: E402
+    DOC_FIELDS,
+    FIELD_ORDER,
+    PROVISION_KINDS,
+    ROW_FLAGS,
+)
 from carveout.ingest.diff import diff_provisions  # noqa: E402
 from carveout.ingest.diff import main as diff_main  # noqa: E402
 from carveout.ingest.eval import SPLITS, evaluate, load_labels, predictions  # noqa: E402
@@ -16,6 +21,7 @@ from carveout.ingest.manifest import build_manifest  # noqa: E402
 from carveout.ingest.markers import MARKER_KINDS, detect_markers  # noqa: E402
 from carveout.ingest.migrate import load_context, migration  # noqa: E402
 from carveout.ingest.sources import ecfr  # noqa: E402
+from lexcore.hashing import EMPTY_SHA256, child_ids, derived_hashes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 CORPUS = ROOT / "vendor" / "lexcore" / "corpus"
@@ -31,13 +37,24 @@ def test_committed_corpus_conforms_to_spec(path):
     assert provs
     ids = [p["id"] for p in provs]
     assert len(ids) == len(set(ids))
+    kids = child_ids((p["id"], p["path"]) for p in provs)
+    derived = derived_hashes(provs)
     for p in provs:
-        assert tuple(k for k in p if k not in DOC_FIELDS) == FIELD_ORDER
+        assert tuple(k for k in p if k not in DOC_FIELDS + ROW_FLAGS) == FIELD_ORDER
         assert tuple(p)[: len(FIELD_ORDER)] == FIELD_ORDER
+        assert all(p[k] is True for k in ROW_FLAGS if k in p)  # flags are written only when true
         assert p["id"].startswith(p["source"].split("-")[0])
         assert p["kind"] in PROVISION_KINDS
+        if p.get("container"):
+            # lexcore#118: a container's hash is derived from its children, and its markers
+            # cover it whole (span null, no text)
+            assert p["text"] == "" and kids[p["id"]]
+            assert p["sha256"] == derived[p["id"]] != EMPTY_SHA256
+            assert all(m["span"] is None and m["text"] == "" for m in p["exception_markers"])
+            continue
         if p["store_text"]:
             assert p["sha256"] == sha256_text(p["text"])
+            assert p["sha256"] != EMPTY_SHA256, f"{p['id']}: empty text, not marked container"
         mids = [m["marker_id"] for m in p["exception_markers"]]
         assert len(mids) == len(set(mids))
         for m in p["exception_markers"]:
