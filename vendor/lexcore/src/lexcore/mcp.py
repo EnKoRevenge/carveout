@@ -3,7 +3,8 @@
 Lookup only: provisions by id (verbatim text and sha256), search, observations, carve-out
 marker coverage, a jurisdiction coverage summary and the source-drift status. It answers from
 the committed corpus, ``index/registry.json`` and ``register/`` through :mod:`lexcore.lookup`;
-it never writes a file, fetches from the network or runs Lean.
+it never writes a file, fetches from the network or runs Lean. Resources expose the two
+formalisation guides and per-module observation reports.
 
 The transport is newline-delimited JSON-RPC 2.0 on stdin/stdout (the MCP stdio transport),
 implemented here with the standard library so the server adds no dependency.
@@ -17,22 +18,28 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TextIO
 
-from . import __version__
+from . import __version__, registry
 from .lookup import Lookup
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+
+_DOCS = {f"lexcore://docs/{name}": name for name in ("FORMALISATION.md", "SEMANTICS.md")}
+_OBSERVATIONS = "lexcore://observations/"
 
 INSTRUCTIONS = (
     "lexcore: financial regulation pinned to verbatim source text by sha256, formalised in Lean 4 "
     "with written observations on every interpretive choice. All tools are read-only lookups. "
     "Quote legal text only from get_provision, always with its id and sha256; never paraphrase "
     "it as a quote or compute a hash yourself. Provisions with store_text=false have their text "
-    "withheld under their licence: cite them by id and hash only. Formalisations are readings of "
+    "withheld under their licence: cite them by id and hash only. A container=true provision has "
+    "no text of its own (its text is in its children); its sha256 is derived from its children's "
+    "ids and hashes. Formalisations are readings of "
     "the text, not legal advice, and have had no legal review unless a module says so."
 )
 
 _STR = {"type": "string"}
 _INT = {"type": "integer", "minimum": 1}
+_SEARCH_LIMIT = {"type": "integer", "minimum": 1, "maximum": 100}
 
 
 def _schema(props: dict, required: tuple[str, ...] = ()) -> dict:
@@ -63,10 +70,11 @@ TOOLS: list[dict] = [
             "Provisions whose id, heading or text contain every word of the query "
             "(case-insensitive). Optional filters: source (e.g. 'ecfr') and jurisdiction "
             "(register code, e.g. 'gb', 'us', 'eu'). Returns ids, hashes and snippets; use "
-            "get_provision for the full text."
+            "get_provision for the full text. limit is at most 100 results."
         ),
         "inputSchema": _schema(
-            {"query": _STR, "source": _STR, "jurisdiction": _STR, "limit": _INT}, ("query",)
+            {"query": _STR, "source": _STR, "jurisdiction": _STR, "limit": _SEARCH_LIMIT},
+            ("query",),
         ),
     },
     {
@@ -151,10 +159,16 @@ class Server:
         if missing:
             raise ToolError(f"missing argument(s): {', '.join(missing)}")
         for k, v in args.items():
-            want = schema["properties"][k]["type"]
-            ok = isinstance(v, str) if want == "string" else isinstance(v, int) and v >= 1
-            if not ok:
-                raise ToolError(f"argument {k!r} must be a {want}")
+            prop = schema["properties"][k]
+            if prop["type"] == "string":
+                if not isinstance(v, str):
+                    raise ToolError(f"argument {k!r} must be a string")
+                continue
+            # bool is a subclass of int, but JSON Schema's "integer" does not accept true/false.
+            if isinstance(v, bool) or not isinstance(v, int) or v < prop["minimum"]:
+                raise ToolError(f"argument {k!r} must be an integer")
+            if "maximum" in prop and v > prop["maximum"]:
+                raise ToolError(f"argument {k!r} must be at most {prop['maximum']}")
         return fn(**args)
 
     def tool_get_provision(self, id: str) -> dict:
@@ -192,6 +206,40 @@ class Server:
     def tool_drift_status(self, days: int = 30) -> dict:
         return self.lookup.drift_status(days)
 
+    # -- resources --------------------------------------------------------------------------
+
+    def _report_modules(self) -> set[str]:
+        return {m["module"] for m in self.lookup.modules() if m.get("observations")}
+
+    def list_resources(self) -> list[dict]:
+        docs = [
+            {"uri": uri, "name": name, "mimeType": "text/markdown"}
+            for uri, name in _DOCS.items()
+            if (self.lookup.root / name).is_file()
+        ]
+        reports = [
+            {"uri": _OBSERVATIONS + module, "name": module, "mimeType": "text/plain"}
+            for module in sorted(self._report_modules())
+        ]
+        return docs + reports
+
+    def read_resource(self, uri: str) -> dict | None:
+        if uri in _DOCS:
+            # Only open the two known filenames, never a path supplied by the client.
+            try:
+                text = (self.lookup.root / _DOCS[uri]).read_text(encoding="utf-8")
+            except FileNotFoundError:
+                return None
+            return {"uri": uri, "mimeType": "text/markdown", "text": text}
+        if uri.startswith(_OBSERVATIONS):
+            module = uri.removeprefix(_OBSERVATIONS)
+            # The CLI renderer accepts prefixes, but a resource names an exact module.
+            if module in self._report_modules():
+                text = registry.render_observations(self.lookup.root, module)
+                if text and text.strip():
+                    return {"uri": uri, "mimeType": "text/plain", "text": text}
+        return None
+
     # -- JSON-RPC ---------------------------------------------------------------------------
 
     def handle(self, msg: Any) -> dict | None:
@@ -211,13 +259,23 @@ class Server:
                         "protocolVersion": asked
                         if asked in PROTOCOL_VERSIONS
                         else PROTOCOL_VERSIONS[0],
-                        "capabilities": {"tools": {"listChanged": False}},
+                        "capabilities": {"tools": {"listChanged": False}, "resources": {}},
                         "serverInfo": {"name": "lexcore", "version": __version__},
                         "instructions": INSTRUCTIONS,
                     },
                 )
             if method == "ping":
                 return _result(mid, {})
+            if method == "resources/list":
+                return _result(mid, {"resources": self.list_resources()})
+            if method == "resources/read":
+                uri = params.get("uri") if isinstance(params, dict) else None
+                if not isinstance(uri, str) or not uri:
+                    return _error(mid, -32602, "resources/read requires a URI string")
+                content = self.read_resource(uri)
+                if content is None:
+                    return _error(mid, -32002, f"resource not found: {uri}")
+                return _result(mid, {"contents": [content]})
             if method == "tools/list":
                 return _result(mid, {"tools": TOOLS})
             if method == "tools/call":

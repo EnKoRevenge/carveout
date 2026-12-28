@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 
 from . import leangen, registry
 from .corpus import Corpus, Provision
+from .drift import is_stale
 from .hashing import normalise_text, text_sha256
 from .ingest.manifest import load_manifest
 
@@ -77,7 +78,12 @@ class Lookup:
             "heading": p.heading,
             "as_of": p.as_of,
             "sha256": p.sha256,
-            "sha256_verified": None if not p.store_text else text_sha256(p.text) == p.sha256,
+            "sha256_verified": self._verified(p),
+            # A container has no text of its own: its hash is derived from its children's ids
+            # and hashes (SEMANTICS.md, "Container provisions"), and a pin on it moves when any
+            # of them changes.
+            "container": p.container,
+            "children": self.corpus.children(p.id),
             "source_url": p.source_url,
             "licence": p.licence,
             "attribution": entry.get("attribution"),
@@ -88,6 +94,11 @@ class Lookup:
             "cited_by": self._citers.get(p.id, []),
             "jurisdiction": self.jurisdiction_of_source(p.source, p.source_url),
         }
+
+    def _verified(self, p: Provision) -> bool | None:
+        if p.container:  # derived from the children's hashes, which are kept even when withheld
+            return self.corpus.computed_sha256(p.id) == p.sha256
+        return None if not p.store_text else text_sha256(p.text) == p.sha256
 
     def suggest(self, provision_id: str, limit: int = 5) -> list[str]:
         """Ids close to an unknown one (same prefix, longest first), to help a caller recover."""
@@ -310,7 +321,7 @@ class Lookup:
                     "as_of": e.get("as_of"),
                     "checked_at": c,
                     "days_since_check": age,
-                    "stale": age is None or age > days,
+                    "stale": is_stale(age, days),
                     "content_digest": e.get("content_digest"),
                 }
             )
