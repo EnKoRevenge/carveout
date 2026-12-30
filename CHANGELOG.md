@@ -87,6 +87,12 @@ First public version.
   (`illustrative_*`) in `pack.yaml`: illustrative and configurable, not from MiCA and not legal
   guidance; each is combined with a reviewer-judgement fact so a value below the threshold
   escalates rather than passes (#81).
+- `eu-mica-market-abuse`: draft rules for attempted insider dealing (MiCA Art 89(2)) and
+  attempted market manipulation (Art 91(1)), `eu.mica.art89.2.attempted_insider_dealing` and
+  `eu.mica.art91.1.attempted_market_manipulation`, on two reviewer-judgement facts,
+  `attempt.insider_dealing` and `attempt.market_manipulation`. Completed-conduct rules are
+  unchanged, so a finding names attempted or completed conduct. The design is in the pack's new
+  `README.md`; 11 golden scenarios cover attempted, completed, neither and unknown (#118).
 
 ### Changed
 

@@ -7,8 +7,9 @@ description: >
   Art 91 market manipulation (Art 91(2)(a)-(c) and the Art 91(3)(a), (b)(i)-(iii) and (c)
   examples). Inside information is decomposed into the Art 87 criteria. Cites
   the verbatim EUR-Lex corpus (consolidated 2024-01-09). Every rule is draft: nobody has done
-  legal review. Recitals are not cited as rules. Attempts (Art 89(2), 91(1)) are not encoded
-  separately.
+  legal review. Recitals are not cited as rules. Attempted insider dealing (Art 89(2)) and
+  attempted market manipulation (Art 91(1)) are separate rules on reviewer-judgement facts
+  (attempt.*), so a finding says whether attempted or completed conduct fired (see README.md).
 jurisdictions: [EU]
 corpus: [eurlex/32023R1114]
 corpus_roots: [../../vendor/lexcore/corpus]
@@ -116,6 +117,11 @@ facts:
   person.disclosed_to_other_person: {type: bool, doc: "Disclosed the information to another person (Art 90(1))"}
   disclosure.in_normal_exercise_of_duties: {type: bool, doc: "The disclosure was made in the normal exercise of an employment, a profession or duties (Art 90(1))"}
 
+  # --- attempts (Art 89(2), 91(1)) ----------------------------------------------------------------
+  # MiCA does not define "attempt". Each fact is the reviewer's judgement that the person attempted
+  # the conduct but did not complete it; completed conduct stays on the existing facts and rules.
+  attempt.insider_dealing: {type: bool, doc: "The person attempts to engage in insider dealing (Art 89(2): \"No person shall engage or attempt to engage in insider dealing\"), as Art 89(1) defines it: using the inside information by acquiring or disposing of the crypto-assets it relates to, by cancelling or amending an order placed before the person possessed it, or by submitting, modifying or withdrawing a bid. True only when the dealing is attempted but not completed; completed dealing is trade.uses_information. Reviewer judgement."}
+
   # --- Art 91 -------------------------------------------------------------------------------------
   conduct.trade_order_or_behaviour: {type: bool, doc: "The action is entering into a transaction, placing an order to trade or other behaviour concerning the crypto-asset (Art 91(2)(a), (b))"}
   conduct.false_or_misleading_signal: {type: bool, doc: "Gives, or is likely to give, false or misleading signals as to supply, demand or price (Art 91(2)(a)(i))"}
@@ -130,6 +136,7 @@ facts:
   conduct.previously_took_position: {type: bool, doc: "Had previously taken positions on that crypto-asset (Art 91(3)(c))"}
   conduct.profited_from_opinion: {type: bool, doc: "Profited subsequently from the impact of the opinion on the price (Art 91(3)(c))"}
   conduct.conflict_disclosed_simultaneously: {type: bool, doc: "Simultaneously disclosed that conflict of interest to the public in a proper and effective way (Art 91(3)(c))"}
+  attempt.market_manipulation: {type: bool, doc: "The person attempts to engage in market manipulation (Art 91(1): \"No person shall engage in or attempt to engage in market manipulation\"): an activity that Art 91(2) says market manipulation comprises (for Art 91(2)(a), one not carried out for legitimate reasons), or behaviour that Art 91(3) says is considered market manipulation. True only when the manipulation is attempted but not completed; conduct that has, or is likely to have, an effect the Art 91(2) and (3) facts describe is completed conduct on those facts. MiCA does not define \"attempt\". Reviewer judgement."}
 
   # --- Art 91(3)(a) dominant position --------------------------------------------------------------
   position.dominant_over_supply_or_demand: {type: bool, doc: "The action secures, or forms part of securing, a dominant position over the supply of, or demand for, the crypto-asset (Art 91(3)(a)). Reviewer judgement."}

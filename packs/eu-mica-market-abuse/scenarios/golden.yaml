@@ -1,7 +1,8 @@
 # Golden scenarios. Rules are draft: require_approved: false where asserting violation/compliant.
 # &base: an issuer holding inside information that it disclosed properly, an insider who does not
 # deal, recommend or disclose, and trading/dissemination/opinion behaviour that is not abusive,
-# with order-flow indicators below the illustrative, configurable thresholds in pack.yaml.
+# with order-flow indicators below the illustrative, configurable thresholds in pack.yaml, and no
+# attempted insider dealing or market manipulation.
 
 - name: baseline is compliant
   require_approved: false
@@ -49,6 +50,8 @@
     orders.cancelled_within_window_bps: 1500
     orders.creates_false_signal_or_trend: false
     orders.share_of_visible_depth_bps: 800
+    attempt.insider_dealing: false
+    attempt.market_manipulation: false
   expect: {verdict: compliant, findings: {}}
 
 # ------------------------------------------------------------------------------- scope
@@ -197,6 +200,37 @@
   require_approved: false
   facts: {<<: *base, info.not_public: false, info.client_pending_order: true, trade.uses_information: true}
   expect: {verdict: violation, findings: {eu.mica.art89.2.insider_dealing: violation}}
+
+# Art 89(2) attempts: attempted, completed and neither, each reported under its own rule.
+- name: Art 89(2) attempted insider dealing, not completed
+  require_approved: false
+  facts: &attempt89 {<<: *base, attempt.insider_dealing: true}
+  expect: {verdict: violation, findings: {eu.mica.art89.2.attempted_insider_dealing: violation}}
+
+- name: Art 89(2) completed insider dealing is reported as dealing, not as an attempt
+  require_approved: false
+  facts: {<<: *base, trade.uses_information: true, attempt.insider_dealing: false}
+  expect: {verdict: violation, findings: {eu.mica.art89.2.insider_dealing: violation}}
+
+- name: Art 89(2) neither dealing nor an attempt
+  require_approved: false
+  facts: {<<: *base, trade.uses_information: false, attempt.insider_dealing: false}
+  expect: {verdict: compliant, findings: {}}
+
+- name: Art 89(2) attempt unknown escalates
+  require_approved: false
+  facts: {<<: *base, attempt.insider_dealing: null}
+  expect: {verdict: escalate, findings: {eu.mica.art89.2.attempted_insider_dealing: escalate}}
+
+- name: Art 89(2) attempt on information already public
+  require_approved: false
+  facts: {<<: *attempt89, info.not_public: false}
+  expect: {verdict: compliant, findings: {}}
+
+- name: Art 89(5) attempt by an outsider who neither knows nor ought to know
+  require_approved: false
+  facts: {<<: *attempt89, person.insider_by_position: false, person.knows_or_ought_to_know_inside: false}
+  expect: {verdict: compliant, findings: {}}
 
 # ------------------------------------------------------------------------------- Art 90
 - name: Art 90(1) inside information disclosed to a friend
@@ -407,6 +441,37 @@
     findings:
       eu.mica.art91.2a.false_signals_or_abnormal_price: violation
       eu.mica.art91.3b.iii.false_signal_orders: escalate
+
+# Art 91(1) attempts: attempted, completed and neither, each reported under its own rule.
+- name: Art 91(1) attempted market manipulation, not completed
+  require_approved: false
+  facts: {<<: *base, attempt.market_manipulation: true}
+  expect: {verdict: violation, findings: {eu.mica.art91.1.attempted_market_manipulation: violation}}
+
+- name: Art 91(1) completed manipulation is reported under Art 91(2), not as an attempt
+  require_approved: false
+  facts: {<<: *wash, attempt.market_manipulation: false}
+  expect: {verdict: violation, findings: {eu.mica.art91.2a.false_signals_or_abnormal_price: violation}}
+
+- name: Art 91(1) neither manipulation nor an attempt
+  require_approved: false
+  facts: {<<: *base, attempt.market_manipulation: false}
+  expect: {verdict: compliant, findings: {}}
+
+- name: Art 91(1) attempt unknown escalates
+  require_approved: false
+  facts: {<<: *base, attempt.market_manipulation: null}
+  expect: {verdict: escalate, findings: {eu.mica.art91.1.attempted_market_manipulation: escalate}}
+
+- name: Art 91(1) attempted manipulation by orders to a trading platform only
+  require_approved: false
+  facts:
+    <<: *base
+    conduct.trade_order_or_behaviour: false
+    conduct.disseminated_information: false
+    conduct.voiced_opinion_via_media: false
+    attempt.market_manipulation: true
+  expect: {verdict: violation, findings: {eu.mica.art91.1.attempted_market_manipulation: violation}}
 
 # ------------------------------------------------------------------------------- default approval
 - name: default require_approved - compliant facts escalate (rules are draft)

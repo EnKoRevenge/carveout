@@ -256,3 +256,59 @@ def test_findings_cite_pinned_verbatim_hashes():
     for f in d.findings:
         for c in f.cites:
             assert c.sha256 == pack.corpus_index.get(c.id).sha256
+
+
+# --------------------------------------------------------------------------- attempts (#118)
+
+ATTEMPT_RULES = {
+    # rule id: (attempt fact, cited provision whose verbatim text prohibits the attempt)
+    "eu.mica.art89.2.attempted_insider_dealing": ("attempt.insider_dealing", "art89(2)"),
+    "eu.mica.art91.1.attempted_market_manipulation": ("attempt.market_manipulation", "art91(1)"),
+}
+
+
+def market_abuse_base() -> dict:
+    pack = load("eu-mica-market-abuse")
+    base = next(sc for sc in pack.scenarios if sc.name == "baseline is compliant")
+    return dict(base.facts)
+
+
+@pytest.mark.parametrize("rid", sorted(ATTEMPT_RULES))
+def test_attempt_rules_cite_the_pinned_attempt_prohibition(rid):
+    pack = load("eu-mica-market-abuse")
+    fact, provision = ATTEMPT_RULES[rid]
+    rule = pack.rule(rid)
+    assert MICA + provision in rule.cites
+    assert "attempt to engage" in pack.corpus_index.get(MICA + provision).text
+    assert pack.facts[fact].type == "bool"
+
+
+@pytest.mark.parametrize(
+    "overrides,expected",
+    [
+        ({"attempt.insider_dealing": True}, {"eu.mica.art89.2.attempted_insider_dealing"}),
+        ({"trade.uses_information": True}, {"eu.mica.art89.2.insider_dealing"}),
+        ({"attempt.market_manipulation": True}, {"eu.mica.art91.1.attempted_market_manipulation"}),
+        (
+            {"conduct.false_or_misleading_signal": True, "conduct.legitimate_reasons": False},
+            {"eu.mica.art91.2a.false_signals_or_abnormal_price"},
+        ),
+        ({}, set()),
+    ],
+)
+def test_findings_tell_attempted_from_completed_conduct(overrides, expected):
+    pack = load("eu-mica-market-abuse")
+    d = check(pack, {**market_abuse_base(), **overrides}, require_approved=False)
+    assert {f.rule for f in d.findings} == expected
+    assert all(f.kind == "violation" for f in d.findings)
+    for f in d.findings:
+        for c in f.cites:
+            assert c.sha256 == pack.corpus_index.get(c.id).sha256
+
+
+@pytest.mark.parametrize("fact", sorted(f for f, _ in ATTEMPT_RULES.values()))
+def test_unknown_attempt_escalates(fact):
+    pack = load("eu-mica-market-abuse")
+    d = check(pack, {**market_abuse_base(), fact: None}, require_approved=False)
+    assert d.verdict is Verdict.ESCALATE and not d.is_compliant()
+    assert any(fact in f.unknown_facts for f in d.findings)
