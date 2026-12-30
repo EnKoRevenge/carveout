@@ -92,6 +92,18 @@
         possessors of inside information; it is encoded in `applies` (Art 89(5), with the
         knowledge test as person.knows_or_ought_to_know_inside) and carves nothing out.
 
+# Art 89(2): "No person shall engage or attempt to engage in insider dealing". The attempt is its
+# own rule on a reviewer-judgement fact, so a finding names attempted or completed dealing; same
+# persons and information as the completed rule (&insider).
+- id: eu.mica.art89.2.attempted_insider_dealing
+  title: Attempted insider dealing - attempting to use inside information to deal in, cancel or amend orders for the crypto-asset
+  cites: ["eurlex:32023R1114:art89(1)", "eurlex:32023R1114:art89(2)", "eurlex:32023R1114:art89(5)"]
+  status: draft
+  review: {by: null, at: null, notes: null}
+  applies: *insider
+  violated: attempt.insider_dealing
+  exceptions: [*ex89_5_other_than]
+
 - id: eu.mica.art89.3.recommend_or_induce
   title: Recommending or inducing another person on the basis of inside information
   cites:
@@ -235,4 +247,21 @@
       - conduct.previously_took_position
       - conduct.profited_from_opinion
       - not: conduct.conflict_disclosed_simultaneously
+  exceptions: []
+
+# Art 91(1): "No person shall engage in or attempt to engage in market manipulation". The attempt
+# is its own rule on a reviewer-judgement fact, so a finding names attempted or completed
+# manipulation. It applies to any action the Art 91(2) and (3) rules look at.
+- id: eu.mica.art91.1.attempted_market_manipulation
+  title: Attempted market manipulation - attempting an activity or behaviour that Art 91(2) or (3) treats as market manipulation
+  cites: ["eurlex:32023R1114:art91(1)", "eurlex:32023R1114:art91(2)", "eurlex:32023R1114:art91(3)"]
+  status: draft
+  review: {by: null, at: null, notes: null}
+  applies:
+    any:
+      - conduct.trade_order_or_behaviour
+      - conduct.disseminated_information
+      - orders.placed_on_trading_platform
+      - conduct.voiced_opinion_via_media
+  violated: attempt.market_manipulation
   exceptions: []
