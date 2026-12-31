@@ -13,13 +13,22 @@ The public API is what ``__all__`` lists (see :mod:`carveout.api` and docs/integ
 __version__ = "0.1.0"
 
 # Imported after __version__: the engine reads it.
-from .api import Certificate, certify, load_pack, scenario_records, verify_record
+from .api import (
+    Certificate,
+    certify,
+    load_approvals,
+    load_pack,
+    scenario_records,
+    verify_record,
+)
 from .corpus import Provision
 from .dsl import PackError, list_packs
 from .engine import Decision, InputError, PackInvalid, check
-from .model import CiteRef, Finding, Pack, Verdict
+from .model import ApprovalOverlay, ApprovalsError, CiteRef, Finding, Pack, Verdict
 
 __all__ = [
+    "ApprovalOverlay",
+    "ApprovalsError",
     "Certificate",
     "CiteRef",
     "Decision",
@@ -34,6 +43,7 @@ __all__ = [
     "certify",
     "check",
     "list_packs",
+    "load_approvals",
     "load_pack",
     "scenario_records",
     "verify_record",

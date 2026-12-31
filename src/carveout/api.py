@@ -10,6 +10,8 @@
     decision.decision_id                                 # sha256 of the canonical record
     record = decision.to_record()                        # JSON-ready dict, for audit storage
     carveout.verify_record(record)                       # the record hashes to its decision_id
+    overlay = carveout.load_approvals("approvals.yaml")  # deployer approvals, outside the pack
+    carveout.check(pack, facts, approvals=overlay)       # its rules count as approved
     carveout.certify(pack, facts)                        # Lean 4 kernel check (needs Lean)
 
 Everything else in the package is internal and may change between versions.
@@ -22,11 +24,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .dsl import load_approvals as load_approvals
 from .dsl import load_pack as _load_pack_dir
 from .dsl import resolve_pack
 from .engine import Decision, PackInvalid, _cites, check, effective_statuses
 from .lint import blocking_issues
-from .model import Pack
+from .model import ApprovalOverlay, Pack
 from .provenance import decision_id as _decision_id
 
 
@@ -177,11 +180,13 @@ def certify(
     require_approved: bool = True,
     expect: str | Mapping[str, Any] | None = None,
     project: Path | None = None,
+    approvals: ApprovalOverlay | None = None,
 ) -> Certificate:
     """Have the Lean 4 kernel check a decision: export ``pack`` to Lean (cached by pack digest),
     and prove that its semantics give ``expect`` on ``facts``. ``expect`` defaults to the engine's
     own decision (verdict, findings and unapproved rules); a bare verdict such as ``"violation"``
-    or a partial ``{"verdict": ...}`` mapping pins only what it names.
+    or a partial ``{"verdict": ...}`` mapping pins only what it names. ``approvals`` is a deployer
+    approval overlay, applied as in :func:`carveout.check`.
 
     Needs Lean 4 (``lake`` on PATH or in ``~/.elan/bin``); raises :class:`RuntimeError` or
     :class:`FileNotFoundError` if it is missing or the build fails, :class:`carveout.InputError`
@@ -193,7 +198,7 @@ def certify(
     if p.path is None:
         raise ValueError("certify needs a pack loaded from a directory (carveout.load_pack)")
     raw = dict(facts or {})
-    d = check(p, raw, require_approved=require_approved)
+    d = check(p, raw, require_approved=require_approved, approvals=approvals)
     exp: Any = (
         dict(expect)
         if isinstance(expect, Mapping)
@@ -211,7 +216,7 @@ def certify(
         exp,
         project=project,
         require_approved=require_approved,
-        status_overrides=effective_statuses(p),
+        status_overrides=effective_statuses(p, approvals),
     )
     return Certificate(
         passed=res.passed,

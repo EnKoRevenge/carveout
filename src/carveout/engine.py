@@ -23,6 +23,8 @@ from .dsl import check_pack_digest
 from .model import (
     AllOf,
     AnyOf,
+    ApprovalOverlay,
+    ApprovalsError,
     CiteRef,
     Cmp,
     Condition,
@@ -304,16 +306,60 @@ def stale_cites(pack: Pack, rule: Rule) -> list[str]:
     return out
 
 
-def effective_status(pack: Pack, rule: Rule) -> str:
-    """A reviewed/approved rule whose cited text changed (or was never pinned) drops to draft."""
+def bind_approvals(pack: Pack, approvals: ApprovalOverlay) -> None:
+    """Refuse an approval overlay written for another pack, another version of this pack (its
+    ``pack_digest`` differs), or naming a rule the pack does not have."""
+    if approvals.pack != pack.pack:
+        raise ApprovalsError(f"approval overlay is for pack {approvals.pack!r}, not {pack.pack!r}")
+    actual = _cached_digest(pack)
+    if approvals.pack_digest != actual:
+        raise ApprovalsError(
+            f"approval overlay was written for pack_digest {approvals.pack_digest} of "
+            f"{pack.pack!r}, but the pack's digest is now {actual}: the pack changed, so "
+            "re-review the rules and write a new overlay"
+        )
+    ids = {r.id for r in pack.rules}
+    unknown = sorted(a.rule for a in approvals.approvals if a.rule not in ids)
+    if unknown:
+        raise ApprovalsError(
+            f"approval overlay names rules that pack {pack.pack!r} does not have: "
+            + ", ".join(unknown)
+        )
+
+
+def approval_in_force(pack: Pack, rule: Rule, approvals: ApprovalOverlay | None) -> bool:
+    """True if ``approvals`` approves ``rule`` and its recorded hashes are exactly the current
+    corpus hashes of every provision the rule cites (``rule.all_cites()``)."""
+    entry = approvals.entry(rule.id) if approvals is not None else None
+    if entry is None:
+        return False
+    cites = rule.all_cites()
+    if set(entry.cited_sha256) != set(cites):
+        return False
+    corpus = pack.corpus_index
+    for c in cites:
+        current = corpus.sha256_of(c) if corpus is not None else None
+        if current is None or entry.cited_sha256[c] != current:
+            return False
+    return True
+
+
+def effective_status(pack: Pack, rule: Rule, approvals: ApprovalOverlay | None = None) -> str:
+    """A reviewed/approved rule whose cited text changed (or was never pinned) drops to draft.
+    A rule approved by a (bound) deployer overlay whose hashes still match counts as approved."""
+    if approval_in_force(pack, rule, approvals):
+        return "approved"
     if rule.status == "draft":
         return "draft"
     return "draft" if stale_cites(pack, rule) else rule.status
 
 
-def effective_statuses(pack: Pack) -> dict[str, str]:
+def effective_statuses(pack: Pack, approvals: ApprovalOverlay | None = None) -> dict[str, str]:
     """Rule id -> effective status for ``pack`` and, transitively, the packs it delegates to
-    (rule ids are global, so one map serves the whole delegation tree)."""
+    (rule ids are global, so one map serves the whole delegation tree). ``approvals`` is bound
+    to ``pack`` and applies to its own rules only, not to those of delegated packs."""
+    if approvals is not None:
+        bind_approvals(pack, approvals)
     out: dict[str, str] = {}
     seen: set[str] = set()
 
@@ -322,7 +368,7 @@ def effective_statuses(pack: Pack) -> dict[str, str]:
             return
         seen.add(p.pack)
         for r in p.rules:
-            out.setdefault(r.id, effective_status(p, r))
+            out.setdefault(r.id, effective_status(p, r, approvals if p is pack else None))
         for sub in p.delegates.values():
             if sub is not None:
                 walk(sub)
@@ -355,6 +401,9 @@ class Decision:
     decision_id: str = ""
     # Decisions of the delegated packs on the same input, by pack id (SPEC "Delegation").
     sub_decisions: dict[str, Decision] = field(default_factory=dict)
+    # The deployer approval overlay in force, if one was given (SPEC "Approval overlay"). None
+    # leaves the record exactly as it is without an overlay.
+    approvals: dict[str, Any] | None = None
 
     def is_compliant(self) -> bool:
         """True only for ``compliant``. ``not_applicable`` is *not* compliant."""
@@ -390,6 +439,13 @@ class Decision:
             "engine_version": self.engine_version,
             "decided_at": self.decided_at,
         }
+        if self.approvals is not None:
+            rec["approvals"] = {
+                "sha256": self.approvals["sha256"],
+                "pack_digest": self.approvals["pack_digest"],
+                "in_force": [dict(a) for a in self.approvals["in_force"]],
+                "not_in_force": list(self.approvals["not_in_force"]),
+            }
         rec["decision_id"] = self.decision_id or _decision_id(rec)
         return rec
 
@@ -419,6 +475,26 @@ def _cites(pack: Pack, rule: Rule) -> list[CiteRef]:
     ]
 
 
+def _approvals_record(pack: Pack, approvals: ApprovalOverlay | None) -> dict[str, Any] | None:
+    """Which approvals of the overlay were in force for this decision, for the record."""
+    if approvals is None:
+        return None
+    rules = {r.id: r for r in pack.rules}
+    in_force: list[dict[str, str]] = []
+    stale: list[str] = []
+    for a in sorted(approvals.approvals, key=lambda a: a.rule):
+        if approval_in_force(pack, rules[a.rule], approvals):
+            in_force.append({"rule": a.rule, "by": a.by, "at": a.at})
+        else:
+            stale.append(a.rule)
+    return {
+        "sha256": approvals.sha256,
+        "pack_digest": approvals.pack_digest,
+        "in_force": in_force,
+        "not_in_force": stale,
+    }
+
+
 def check(
     pack: Pack,
     facts: Mapping[str, Any] | None,
@@ -427,15 +503,23 @@ def check(
     decided_at: str | None = None,
     validate: bool = True,
     expect_digest: str | None = None,
+    approvals: ApprovalOverlay | None = None,
 ) -> Decision:
     """Decide a proposed action against a pack. Returns exactly one verdict.
 
     Fail-closed: unknown facts, marked exceptions, digest mismatches (when
     ``expect_digest`` is given), and (when ``require_approved``) any applicable
     rule that is not approved can never yield ``compliant``.
+
+    ``approvals`` is a deployer approval overlay (:func:`carveout.load_approvals`): its rules
+    count as approved while the cited hashes it records match the corpus. It must name this pack
+    and its current ``pack_digest``, or :class:`ApprovalsError` is raised. It applies to this
+    pack's rules only; delegated packs are decided without it. The decision record names it.
     """
     if expect_digest is not None:
         check_pack_digest(pack, expect_digest, computed=_cached_digest(pack))
+    if approvals is not None:
+        bind_approvals(pack, approvals)
     if validate:
         from .lint import blocking_issues  # local import: lint depends on engine
 
@@ -477,7 +561,7 @@ def check(
         counted: dict[str, bool] = {}
         for rule in pack.rules:
             evaluated.append(rule.id)
-            status = effective_status(pack, rule)
+            status = effective_status(pack, rule, approvals)
             counts = status == "approved" or not require_approved
             counted[rule.id] = counts
             res = evaluate_rule(rule, inputs, subs)
@@ -537,6 +621,7 @@ def check(
         engine_version=__version__,
         decided_at=when,
         sub_decisions=sub_decisions,
+        approvals=_approvals_record(pack, approvals),
     )
     d.decision_id = _decision_id(d.to_record())
     return d

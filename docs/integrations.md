@@ -55,7 +55,8 @@ The public API is what `carveout.__all__` lists; everything else is internal.
 | name | what it is |
 |---|---|
 | `load_pack(id_or_dir)` | load a pack by id (`"us-rule-144"`) or directory; raises `PackError` |
-| `check(pack, facts, *, require_approved=True)` | decide; returns a `Decision`; raises `InputError` for bad facts, `PackInvalid` for a pack with lint errors |
+| `check(pack, facts, *, require_approved=True, approvals=None)` | decide; returns a `Decision`; raises `InputError` for bad facts, `PackInvalid` for a pack with lint errors, `ApprovalsError` for an overlay that is not for this pack version |
+| `load_approvals(path)` | read a deployer approval overlay (`ApprovalOverlay`; [SPEC.md](../SPEC.md#approval-overlay)); raises `ApprovalsError` |
 | `Decision` | `.verdict` (`Verdict`), `.is_compliant()`, `.findings`, `.reasons`, `.decision_id`, `.to_record()` |
 | `Finding` | `.rule`, `.kind` (`violation` or `escalate`), `.cites` (`CiteRef`: provision `id` and `sha256`), `.unknown_facts`, `.marked_exceptions` |
 | `Verdict` | enum: `COMPLIANT`, `VIOLATION`, `ESCALATE`, `NOT_APPLICABLE`; it has no truth value, so `if decision.verdict:` raises |
@@ -500,7 +501,11 @@ records with the same id are the same decision.
 **Verify a stored record.** Integrity: the record still hashes to its id. Reproducibility:
 re-running its inputs gives the same id while the pack and engine are unchanged. If the
 `pack_digest` differs, the rules or the cited text changed since the decision; re-check and
-review.
+review. A record with an `approvals` key was decided with a deployer approval overlay
+(`--approvals FILE`, `check(..., approvals=...)`; format in
+[SPEC.md](../SPEC.md#approval-overlay)): `approvals.sha256` names the overlay file and
+`approvals.in_force` the rules it approved. Rerun such a record with the same overlay. Records
+made without an overlay have no `approvals` key and are unchanged.
 
 <!-- snippet: decision-verify -->
 ```python

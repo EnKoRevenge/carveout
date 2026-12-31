@@ -10,6 +10,13 @@ First public version.
 
 ### Added
 
+- Deployer approval overlay ([#79](https://github.com/esploro-group/carveout/issues/79)):
+  `carveout check --approvals FILE` (also `certify`, and `check(..., approvals=...)` with
+  `carveout.load_approvals`) approves rules for a deployment without editing the pack. The overlay
+  names the pack and its `pack_digest` and is refused for any other pack version; each entry pins
+  the cited hashes it was reviewed against and drops back to the pack's status if they differ. The
+  decision record gains an `approvals` key (overlay sha256, approvals in force) only when an
+  overlay is given; records without one are byte-for-byte unchanged. Format in SPEC.md.
 - `carveout scenarios <pack>` (and `carveout.scenario_records(pack)`) exports each scenario with
   the decision carveout reaches on it, as JSON Lines: facts with their declared type and doc,
   unknown facts, the expected and actual verdict, findings with sha256-pinned cites, and whether

@@ -411,7 +411,7 @@ uv run carveout lint us-rule-144                      # L1-L6, blocking in CI (L
 uv run carveout report us-rule-144                    # coverage: rule/exception status, markers
 uv run carveout report us-rule-144 --sensitivity      # + facts whose change reverses a scenario's verdict
 uv run carveout explain us-rule-144 us.144.d.holding_period
-uv run carveout check us-rule-144 --facts examples/rule-144-resale.yaml [--no-require-approved] [--pack-digest HEX] [--json]
+uv run carveout check us-rule-144 --facts examples/rule-144-resale.yaml [--no-require-approved] [--pack-digest HEX] [--approvals FILE] [--json]
 uv run carveout certify us-rule-144 --facts examples/rule-144-resale.yaml   # needs Lean 4
 uv run carveout ui                                    # local web UI
 uv run carveout mcp                                   # read-only MCP server on stdio
@@ -422,7 +422,9 @@ See [SPEC.md: lint codes](SPEC.md#lint-blocking-in-ci) for the L1-L6 checks and 
 Only `compliant` exits 0, so a script can't mistake any other answer for a pass.
 Undeclared fact names and ill-typed values are rejected, and `--pack-digest HEX`
 (or `expect_digest=...` in `load_pack()` / `check()`) fails closed if the pack
-digest differs.
+digest differs. `--approvals FILE` lets your own compliance function approve rules for your
+deployment without editing the pack: a separate file, tied to one `pack_digest`, that the decision
+record names ([SPEC.md: approval overlay](SPEC.md#approval-overlay)).
 
 ![carveout check on an EU crypto marketing communication. The verdict is VIOLATION: rule eu.mica.art7.1d.white_paper_not_stated_published fires and cites MiCA Art 7(1) and 7(1)(d) (eurlex:32023R1114:art7(1)(d)), with the decision id, and the command exits with code 3](docs/assets/screenshots/check-violation.png)
 
@@ -517,7 +519,7 @@ Packs find their corpus through `corpus_roots` in `pack.yaml` (relative to the p
 ```
 src/carveout/model.py        Tri, conditions, FactSpec, Rule, RuleException, Pack, Finding, Verdict
 src/carveout/dsl.py          YAML pack loading, pack discovery, corpus roots
-src/carveout/api.py          public Python API (carveout.__all__): load_pack, check, verify_record, certify
+src/carveout/api.py          public Python API (carveout.__all__): load_pack, check, load_approvals, verify_record, certify
 src/carveout/engine.py       evaluator, verdicts, Decision record
 src/carveout/lint.py         lint, coverage report, rule explanations
 src/carveout/provenance.py   text hashes, pack digest, decision ids

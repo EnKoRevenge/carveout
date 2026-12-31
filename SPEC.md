@@ -284,3 +284,53 @@ decided_at}`. `sub_decisions` names the decision of each delegated pack on the s
 parent's `decision_id` commits to them.
 `decision_id = sha256(canonical JSON of everything except decided_at)`. It's content-addressed, so the same
 inputs on the same pack give the same id.
+
+When the decision used an approval overlay (below), the record also has
+`approvals{sha256, pack_digest, in_force[{rule, by, at}], not_in_force[rule]}`, so the
+`decision_id` commits to the approvals that were in force. Without an overlay the key is absent
+and the record is exactly as described above.
+
+## Approval overlay
+
+A deployer approves rules for its own use without changing the pack: the pack, its rule
+statuses and its `pack_digest` stay as published, so the deployer can keep taking pack updates.
+The overlay is a separate YAML or JSON file, given as `carveout check PACK --approvals FILE`
+(also `carveout certify`), `carveout.check(pack, facts, approvals=carveout.load_approvals(FILE))`
+or `carveout.certify(..., approvals=...)`:
+
+```yaml
+schema: carveout-approvals/1        # required, exactly this value
+pack: us-rule-144                   # the pack id
+pack_digest: 5f1c...                # the pack_digest the reviewer saw (64 lowercase hex)
+approvals:                          # at least one; each rule at most once
+  - rule: us.144.d.holding_period   # a rule of this pack
+    cited_sha256:                   # one entry per provision in the rule's cites and its
+      ecfr:17-CFR-230.144(d)(1)(i): 3ff0c7a3...   # exceptions' cites, with the hash reviewed
+      ecfr:17-CFR-230.144(d)(1)(ii): 33c4230f...
+    by: Deployer compliance         # required
+    at: 2026-12-30                  # required
+    notes: optional
+```
+
+`carveout explain PACK RULE --json` lists each cited provision with its current `sha256`;
+`carveout check ... --json` prints the `pack_digest`. Unknown keys are rejected, and so are
+duplicate keys in the file.
+
+- **Bound to one pack version.** If `pack` is not the pack being checked, `pack_digest` is not its
+  current digest, or an entry names a rule the pack does not have, the overlay is refused:
+  `ApprovalsError`, CLI exit 1 with error type `approvals_error`. The digest covers every rule and
+  the hash of every cited provision, so any change to the pack or the cited text refuses the
+  overlay; nothing carries over to a version nobody reviewed.
+- **Effective status.** A rule with an entry counts as `approved` when the entry's
+  `cited_sha256` has exactly the provisions of `rule.all_cites()`, each with its current corpus
+  hash. Otherwise the entry is not in force and the rule keeps its status from the pack (draft,
+  or the pack's own review with the staleness rule of L3). The overlay can only add approvals,
+  never remove the pack's own.
+- **Scope.** The overlay applies to the rules of the pack it names. Delegated packs are decided
+  without it (their `sub_decisions` have no `approvals`).
+- **Record.** The decision record names the overlay by `sha256`: the sha256 of the file's bytes
+  when read from a file (so `sha256sum FILE` matches), otherwise of the canonical JSON of its
+  fields. `in_force` lists the entries that took effect (with `by`, `at`); `not_in_force` the
+  entries whose hashes did not match. To rerun a stored decision, give the same overlay.
+- **Lean.** `certify` passes the effective statuses to the exported model as overrides, as it
+  already does for staleness.

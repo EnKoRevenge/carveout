@@ -13,6 +13,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
+from .provenance import digest
+
 # ---------------------------------------------------------------------------
 # Three-valued (Kleene) truth
 # ---------------------------------------------------------------------------
@@ -648,3 +650,69 @@ class Finding(BaseModel):
     marked_exceptions: list[str] = Field(default_factory=list)
     escalated_packs: list[str] = Field(default_factory=list)
     rule_status: RuleStatus = "draft"
+
+
+# ---------------------------------------------------------------------------
+# Deployer approval overlay (SPEC.md, "Approval overlay")
+# ---------------------------------------------------------------------------
+
+APPROVALS_SCHEMA = "carveout-approvals/1"
+_SHA256_HEX = r"^[0-9a-f]{64}$"
+
+
+class ApprovalsError(ValueError):
+    """An approval overlay cannot be read, or does not belong to the pack it was given with."""
+
+
+class Approval(BaseModel):
+    """One deployer approval: rule ``rule`` was reviewed against the cited text whose hashes are
+    ``cited_sha256`` (one entry per provision in ``rule.all_cites()``)."""
+
+    model_config = _STRICT
+
+    rule: str = Field(min_length=1)
+    cited_sha256: dict[str, str] = Field(min_length=1)
+    by: str = Field(min_length=1)
+    at: str = Field(min_length=1)
+    notes: str | None = None
+
+    @field_validator("at", mode="before")
+    @classmethod
+    def _date_to_str(cls, v: Any) -> Any:
+        return None if v is None else str(v)
+
+
+class ApprovalOverlay(BaseModel):
+    """A deployer's approvals for one pack, kept outside the pack so the pack (and its
+    ``pack_digest``) never changes. It applies only to the pack named ``pack`` whose digest is
+    ``pack_digest``. ``sha256`` identifies the overlay in decision records: the sha256 of the
+    file's bytes when it was read with :func:`carveout.load_approvals` (so ``sha256sum FILE``
+    matches), otherwise the sha256 of the canonical JSON of its fields."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    schema_: Literal["carveout-approvals/1"] = Field(alias="schema")
+    pack: str = Field(min_length=1)
+    pack_digest: str = Field(pattern=_SHA256_HEX)
+    approvals: list[Approval] = Field(min_length=1)
+
+    _sha256: str | None = PrivateAttr(default=None)
+
+    @field_validator("approvals")
+    @classmethod
+    def _unique_rules(cls, v: list[Approval]) -> list[Approval]:
+        seen: set[str] = set()
+        for a in v:
+            if a.rule in seen:
+                raise ValueError(f"rule {a.rule!r} is approved more than once")
+            seen.add(a.rule)
+        return v
+
+    @property
+    def sha256(self) -> str:
+        if self._sha256 is None:
+            self._sha256 = digest(self.model_dump(mode="json", by_alias=True))
+        return self._sha256
+
+    def entry(self, rule_id: str) -> Approval | None:
+        return next((a for a in self.approvals if a.rule == rule_id), None)
