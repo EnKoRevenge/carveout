@@ -29,6 +29,8 @@ PROMOTION = REPO / "examples" / "python" / "promotion.yaml"
 
 def test_public_api_is_exactly_all():
     expected = {
+        "ApprovalOverlay",
+        "ApprovalsError",
         "Certificate",
         "CiteRef",
         "Decision",
@@ -43,6 +45,7 @@ def test_public_api_is_exactly_all():
         "certify",
         "check",
         "list_packs",
+        "load_approvals",
         "load_pack",
         "scenario_records",
         "verify_record",

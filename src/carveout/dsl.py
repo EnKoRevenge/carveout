@@ -27,8 +27,8 @@ import yaml
 from pydantic import ValidationError
 
 from .corpus import Corpus
-from .model import Pack, Rule, RuleException, Scenario
-from .provenance import pack_digest
+from .model import ApprovalOverlay, ApprovalsError, Pack, Rule, RuleException, Scenario
+from .provenance import pack_digest, sha256_hex
 
 PACK_FILE = "pack.yaml"
 ENV_PACKS = "CARVEOUT_PACKS_PATH"
@@ -335,6 +335,38 @@ def check_pack_digest(pack: Pack, expect_digest: str, *, computed: str | None = 
             file=pack._path,
         )
     return actual
+
+
+def approvals_from_data(data: Any, *, sha256: str | None = None) -> ApprovalOverlay:
+    """Build an :class:`ApprovalOverlay` from a parsed mapping. ``sha256`` is the digest that
+    names it in decision records (default: the sha256 of its canonical JSON)."""
+    if not isinstance(data, dict):
+        raise ApprovalsError("an approval overlay must be a mapping")
+    try:
+        overlay = ApprovalOverlay.model_validate(data)
+    except ValidationError as e:
+        raise ApprovalsError(f"invalid approval overlay: {_fmt_validation(e)}") from e
+    if sha256 is not None:
+        overlay._sha256 = sha256
+    return overlay
+
+
+def load_approvals(path: str | Path) -> ApprovalOverlay:
+    """Read a deployer approval overlay (YAML or JSON; SPEC.md, "Approval overlay"). Its
+    ``sha256`` is the sha256 of the file's bytes. Raises :class:`ApprovalsError`."""
+    p = Path(path)
+    try:
+        raw = p.read_bytes()
+    except OSError as e:
+        raise ApprovalsError(f"cannot read approval overlay {p}: {e}") from e
+    try:
+        data = load_facts_yaml(raw.decode("utf-8"))
+    except (UnicodeDecodeError, yaml.YAMLError, RecursionError) as e:
+        raise ApprovalsError(f"{p}: invalid approval overlay: {e}") from e
+    try:
+        return approvals_from_data(data, sha256=sha256_hex(raw))
+    except ApprovalsError as e:
+        raise ApprovalsError(f"{p}: {e}") from e
 
 
 def load_pack(

@@ -94,8 +94,10 @@ GUIDE: dict[str, Any] = {
         {
             "name": "check",
             "usage": "carveout check <pack> --facts FILE|- [--no-require-approved] "
-            "[--sign KEYFILE --sign-out SIGFILE] [--json]",
+            "[--approvals FILE] [--sign KEYFILE --sign-out SIGFILE] [--json]",
             "does": "Decide a proposed action. Exit code = verdict (see exit_codes). "
+            "--approvals applies a deployer approval overlay for this pack digest (SPEC.md, "
+            "'Approval overlay'); the record names it. "
             "--sign also writes a detached Ed25519 signature of the record (needs the "
             "`sign` extra); stdout is still exactly the record.",
             "json": True,
@@ -141,7 +143,7 @@ GUIDE: dict[str, Any] = {
         {
             "name": "certify",
             "usage": "carveout certify <pack> --facts FILE [--expect JSON] "
-            "[--no-require-approved] [--json]",
+            "[--no-require-approved] [--approvals FILE] [--json]",
             "does": "Have the Lean 4 kernel check the decision (needs Lean via elan). Exit 0 "
             "only if every certificate checks.",
             "json": True,

@@ -26,10 +26,10 @@ import typer
 import yaml
 
 from . import __version__
-from .dsl import PackError, list_packs, load_facts_yaml, load_pack, resolve_pack
+from .dsl import PackError, list_packs, load_approvals, load_facts_yaml, load_pack, resolve_pack
 from .engine import InputError, PackInvalid, check
 from .lint import explain_rule, lint_pack, pack_report
-from .model import Pack, Verdict
+from .model import ApprovalOverlay, ApprovalsError, Pack, Verdict
 from .provenance import Signature, SigningUnavailable
 from .sensitivity import sensitivity_report
 
@@ -88,6 +88,14 @@ CorpusOpt = Annotated[
     typer.Option("--corpus", help="Extra corpus root searched first (repeatable)"),
 ]
 JsonOpt = Annotated[bool, typer.Option("--json", help="Machine-readable JSON output")]
+ApprovalsOpt = Annotated[
+    Path | None,
+    typer.Option(
+        "--approvals",
+        help="Deployer approval overlay (YAML/JSON) for this pack and pack_digest; its rules "
+        "count as approved while their cited hashes match (SPEC.md, 'Approval overlay')",
+    ),
+]
 
 
 def _fail(msg: str, code: int = 1, as_json: bool = False, kind: str = "error") -> typer.Exit:
@@ -106,6 +114,15 @@ def _load(pack: str, corpus: list[Path] | None, as_json: bool = False) -> Pack:
     except PackError as e:
         kind = "pack_not_found" if "not found" in str(e) else "pack_error"
         raise _fail(f"error: {e}", as_json=as_json, kind=kind) from e
+
+
+def _load_approvals(path: Path | None, as_json: bool) -> ApprovalOverlay | None:
+    if path is None:
+        return None
+    try:
+        return load_approvals(path)
+    except ApprovalsError as e:
+        raise _fail(f"error: {e}", as_json=as_json, kind="approvals_error") from e
 
 
 def _dump(obj: Any) -> None:
@@ -278,6 +295,7 @@ def check_cmd(
         Path | None,
         typer.Option("--sign-out", help="Where to write the signature JSON (required with --sign)"),
     ] = None,
+    approvals: ApprovalsOpt = None,
     corpus: CorpusOpt = None,
     as_json: JsonOpt = False,
 ) -> None:
@@ -289,10 +307,19 @@ def check_cmd(
         raise _fail("error: --sign needs --sign-out FILE", 2, as_json, "usage")
     p = _load(pack, corpus, as_json)
     raw = _read_facts(facts, as_json)
+    overlay = _load_approvals(approvals, as_json)
     try:
-        d = check(p, raw, require_approved=require_approved, expect_digest=pack_digest)
+        d = check(
+            p,
+            raw,
+            require_approved=require_approved,
+            expect_digest=pack_digest,
+            approvals=overlay,
+        )
     except PackError as e:
         raise _fail(f"error: {e}", as_json=as_json, kind="pack_digest_mismatch") from e
+    except ApprovalsError as e:
+        raise _fail(f"error: {e}", as_json=as_json, kind="approvals_error") from e
     except PackInvalid as e:
         raise _fail(f"error: {e}", as_json=as_json, kind="pack_invalid") from e
     except InputError as e:
@@ -327,6 +354,14 @@ def check_cmd(
         typer.echo(f"decision_id: {d.decision_id}")
         if not require_approved:
             typer.echo("note: --no-require-approved: draft/reviewed rules counted as approved")
+        if d.approvals is not None:
+            in_force = ", ".join(a["rule"] for a in d.approvals["in_force"]) or "none"
+            typer.echo(f"approvals: sha256 {d.approvals['sha256'][:16]}; in force: {in_force}")
+            if d.approvals["not_in_force"]:
+                typer.echo(
+                    "  not in force (cited text changed since approval): "
+                    + ", ".join(d.approvals["not_in_force"])
+                )
         for f in d.findings:
             cites = ", ".join(c.id for c in f.cites)
             typer.echo(f"  [{f.kind}] {f.rule} ({f.rule_status}) cites {cites}")
@@ -748,6 +783,7 @@ def certify_cmd(
     project: Annotated[
         Path | None, typer.Option("--project", help="Lake project dir (default: a cache)")
     ] = None,
+    approvals: ApprovalsOpt = None,
     as_json: JsonOpt = False,
 ) -> None:
     """Prove a decision in Lean: the kernel checks that the exported pack decides these facts
@@ -758,8 +794,11 @@ def certify_cmd(
 
     p = _load(pack, None, as_json)
     raw = _read_facts(facts, as_json)
+    overlay = _load_approvals(approvals, as_json)
     try:
-        d = check(p, raw, require_approved=require_approved)
+        d = check(p, raw, require_approved=require_approved, approvals=overlay)
+    except ApprovalsError as e:
+        raise _fail(f"error: {e}", as_json=as_json, kind="approvals_error") from e
     except PackInvalid as e:
         raise _fail(f"error: {e}", as_json=as_json, kind="pack_invalid") from e
     except InputError as e:
@@ -780,7 +819,7 @@ def certify_cmd(
             exp,
             project=project,
             require_approved=require_approved,
-            status_overrides=effective_statuses(p),
+            status_overrides=effective_statuses(p, overlay),
         )
     except (packio.PackError, ValueError, KeyError, RuntimeError, FileNotFoundError) as e:
         raise _fail(f"error: {e}", as_json=as_json, kind="lean_error") from e
