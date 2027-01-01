@@ -505,6 +505,7 @@ def test_cli_verify_rejects_non_object_record(tmp_path):
     assert r.exit_code == 1
     assert json.loads(r.stdout)["error"]["type"] == "invalid_record"
 
+
 def test_cli_verify_rejects_record_with_lone_surrogate(tmp_path):
     write_signing_keypair(tmp_path / "k.key", tmp_path / "k.pub")
     decision, _, _ = _signed_decision()
